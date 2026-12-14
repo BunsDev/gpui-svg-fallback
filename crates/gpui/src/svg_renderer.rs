@@ -32,6 +32,9 @@ fn is_emoji_presentation(c: char) -> bool {
 }
 
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
+    // TODO: Upgrade Skrifa with usvg to 0.50 or later for format 13 cmap support.
+    // Until then, match usvg's fallback lookup. See `Charmap` in gpui_renderer_wgpu's
+    // cosmic_text_system.rs for why the text backend handles format 13 separately.
     db.with_face_data(id, |font_data, face_index| {
         FontRef::from_index(font_data, face_index)
             .ok()

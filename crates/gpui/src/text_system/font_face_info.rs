@@ -103,7 +103,10 @@ impl FontFaceInfo {
         };
         let layers = table(*b"COLR");
         let layers = read::<Colr>(layers.as_deref())
-            .filter(|_| read::<Cpal>(table(*b"CPAL").as_deref()).is_some());
+            .filter(|_| read::<Cpal>(table(*b"CPAL").as_deref()).is_some_and(has_palettes));
+        // Read bitmap tables directly: Core Text gives us individual tables, not the
+        // complete font Skrifa's `BitmapStrikes` requires. `BitmapStrikes` also skips
+        // `sbix` glyphs that reference another glyph's image through a `dupe` record.
         let (cbdt, cblc, sbix) = match bitmaps {
             ColorBitmapSupport::Drawn => {
                 let cbdt = table(*b"CBDT");
@@ -162,6 +165,22 @@ impl FontFaceInfo {
 
 fn read<'a, T: FontRead<'a>>(bytes: Option<&'a [u8]>) -> Option<T> {
     T::read(bytes?.into()).ok()
+}
+
+fn has_palettes(cpal: Cpal<'_>) -> bool {
+    // Cpal::read checks only the header. The indices and color records are read lazily.
+    let Some(Ok(records)) = cpal.color_records_array() else {
+        return false;
+    };
+    let indices = cpal.color_record_indices();
+    let entries = usize::from(cpal.num_palette_entries());
+    cpal.version() <= 1
+        && entries > 0
+        && !indices.is_empty()
+        && indices.len() == usize::from(cpal.num_palettes())
+        && indices
+            .iter()
+            .all(|index| usize::from(index.get()) + entries <= records.len())
 }
 
 fn has_sbix_image(strike: &Strike, mut glyph: skrifa::GlyphId) -> bool {
@@ -329,6 +348,33 @@ mod tests {
             },
         );
         assert!(!info.is_color_glyph(glyph(COLOR_FONT, 'A')));
+    }
+
+    #[test]
+    fn unusable_palettes_do_not_mark_color_glyphs() {
+        let face = FontRef::new(COLOR_FONT).unwrap();
+        let palette = face.table_data(Tag::new(b"CPAL")).unwrap().as_bytes();
+        let cpal = Cpal::read(palette.into()).unwrap();
+        let mut empty = palette.to_vec();
+        empty[cpal.num_palette_entries_byte_range()].fill(0);
+        let mut invalid_index = palette.to_vec();
+        invalid_index[cpal.color_record_indices_byte_range()].fill(0xff);
+        for (case, data) in [
+            ("no palettes", &[0; 12][..]),
+            ("empty palette", empty.as_slice()),
+            ("out-of-range index", invalid_index.as_slice()),
+            ("missing indices", &palette[..12]),
+            ("truncated records", &palette[..palette.len() - 1]),
+        ] {
+            let info = FontFaceInfo::from_tables(
+                |tag| match &tag {
+                    b"CPAL" => Some(data),
+                    _ => face.table_data(Tag::new(&tag)).map(|data| data.as_bytes()),
+                },
+                LAYERS,
+            );
+            assert!(!info.is_color_glyph(glyph(COLOR_FONT, 'A')), "{case}");
+        }
     }
 
     #[test]
